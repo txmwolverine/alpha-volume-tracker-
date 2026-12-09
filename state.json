@@ -1,5 +1,5 @@
 {
-  "last_update_id": 619347224,
+  "last_update_id": 619347230,
   "history": [],
   "watchlist": {
     "XDP": {
@@ -9,6 +9,16 @@
     },
     "CT": {
       "target": "0x0a092e544da31150b439a1aaa1a3a2214a867f46",
+      "tradable_notified": true,
+      "checkpoints": []
+    },
+    "STABLE": {
+      "target": "0x011ebe7d75e2c9d1e0bd0be0bef5c36f0a90075f",
+      "tradable_notified": true,
+      "checkpoints": []
+    },
+    "BILL": {
+      "target": "0xdf24f8c21cb404b3031a450d8e049d6e39fc1fa5",
       "tradable_notified": true,
       "checkpoints": []
     }
