@@ -1,9 +1,14 @@
 {
-  "last_update_id": 619347216,
+  "last_update_id": 619347224,
   "history": [],
   "watchlist": {
     "XDP": {
       "target": "0x07b3d902783c3c12b077508c3b5c00113d1291d0",
+      "tradable_notified": true,
+      "checkpoints": []
+    },
+    "CT": {
+      "target": "0x0a092e544da31150b439a1aaa1a3a2214a867f46",
       "tradable_notified": true,
       "checkpoints": []
     }
