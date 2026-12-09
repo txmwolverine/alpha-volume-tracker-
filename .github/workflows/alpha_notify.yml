@@ -21,10 +21,14 @@ jobs:
         with:
           python-version: "3.11"
 
+      - name: Install Tesseract OCR
+        run: sudo apt-get update && sudo apt-get install -y tesseract-ocr
+
       - name: Run Binance Alpha Telegram Bot
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID || secrets.CHAT_ID || '1367636329' }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           TZ_OFFSET_HOURS: ${{ vars.TZ_OFFSET_HOURS || '6' }}
         run: python3 alpha_telegram_bot.py
 
