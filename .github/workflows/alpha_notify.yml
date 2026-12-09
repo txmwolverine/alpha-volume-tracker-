@@ -1,0 +1,39 @@
+name: Binance Alpha Telegram Notifier
+
+on:
+  schedule:
+    # Runs every 15 minutes (UTC). Adjust as needed (minimum 5 min on GitHub Actions).
+    - cron: "*/15 * * * *"
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Run Binance Alpha Telegram Bot
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TZ_OFFSET_HOURS: ${{ vars.TZ_OFFSET_HOURS || '6' }}
+        run: python3 alpha_telegram_bot.py
+
+      - name: Save updated state.json
+        run: |
+          if ! git diff --quiet state.json; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add state.json
+            git commit -m "chore: update bot state"
+            git push
+          fi
