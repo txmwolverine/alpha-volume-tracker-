@@ -163,6 +163,20 @@ def sum_volumes(candles: list[list]) -> tuple[float, float]:
     )
 
 
+def _urlopen_with_retry(req: urllib.request.Request, retries: int = 3) -> bytes:
+    """Execute a urllib request with retries for transient TLS/network resets."""
+    last_exc: Exception | None = None
+    for attempt in range(1, retries + 1):
+        try:
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                return resp.read()
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            last_exc = exc
+            if attempt == retries:
+                raise
+    raise RuntimeError(f"Request failed: {last_exc}")
+
+
 def send_telegram_message(bot_token: str, chat_id: str, text: str) -> None:
     """Send a Markdown-formatted message via Telegram Bot API."""
     url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
@@ -175,21 +189,19 @@ def send_telegram_message(bot_token: str, chat_id: str, text: str) -> None:
         }
     ).encode("utf-8")
     req = urllib.request.Request(url, data=data, method="POST")
-    with urllib.request.urlopen(req, timeout=15) as resp:
-        result = json.loads(resp.read().decode("utf-8"))
-        if not result.get("ok"):
-            raise RuntimeError(f"Telegram API error: {result}")
+    result = json.loads(_urlopen_with_retry(req).decode("utf-8"))
+    if not result.get("ok"):
+        raise RuntimeError(f"Telegram API error: {result}")
 
 
 def fetch_telegram_updates(bot_token: str, offset: int) -> list[dict]:
     """Fetch pending Telegram updates starting at offset."""
     url = f"https://api.telegram.org/bot{bot_token}/getUpdates?offset={offset}&timeout=0"
     req = urllib.request.Request(url)
-    with urllib.request.urlopen(req, timeout=15) as resp:
-        result = json.loads(resp.read().decode("utf-8"))
-        if not result.get("ok"):
-            raise RuntimeError(f"Telegram getUpdates error: {result}")
-        return result.get("result", [])
+    result = json.loads(_urlopen_with_retry(req).decode("utf-8"))
+    if not result.get("ok"):
+        raise RuntimeError(f"Telegram getUpdates error: {result}")
+    return result.get("result", [])
 
 
 def parse_checkpoint_time(time_str: str | None, tz: datetime.timezone) -> datetime.datetime:
@@ -459,22 +471,19 @@ def main() -> int:
                 messages.append(report)
 
         if not args.dry_run:
+            if not bot_token or not chat_id:
+                print("Error: TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID must be set.", file=sys.stderr)
+                return 1
+            for msg in messages:
+                send_telegram_message(bot_token, chat_id, msg)
             save_state(state)
+            print(f"Sent {len(messages)} Telegram message(s).")
+            return 0
     except Exception as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 
-    if args.dry_run:
-        print("\n\n---\n\n".join(messages) if messages else "No tradable coins in watchlist.")
-        return 0
-
-    if not bot_token or not chat_id:
-        print("Error: TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID must be set.", file=sys.stderr)
-        return 1
-
-    for msg in messages:
-        send_telegram_message(bot_token, chat_id, msg)
-    print(f"Sent {len(messages)} Telegram message(s).")
+    print("\n\n---\n\n".join(messages) if messages else "No tradable coins in watchlist.")
     return 0
 
 
