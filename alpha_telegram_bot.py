@@ -4,11 +4,17 @@
 from __future__ import annotations
 
 import argparse
+import base64
+import csv
 import datetime
+import io
 import json
 import os
+import re
 import socket
+import subprocess
 import sys
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -204,15 +210,275 @@ def fetch_telegram_updates(bot_token: str, offset: int) -> list[dict]:
     return result.get("result", [])
 
 
-def parse_checkpoint_time(time_str: str | None, tz: datetime.timezone) -> datetime.datetime:
-    """Parse optional HH:MM (today in tz) or ISO timestamp, defaulting to now."""
-    now = datetime.datetime.now(tz)
+def parse_checkpoint_time(
+    time_str: str | None,
+    tz: datetime.timezone,
+    base_dt: datetime.datetime | None = None,
+) -> datetime.datetime:
+    """Parse optional HH:MM (on base_dt/today in tz) or ISO timestamp, defaulting to now."""
+    ref = base_dt or datetime.datetime.now(tz)
     if not time_str:
-        return now
+        return ref
     if "T" in time_str:
         return datetime.datetime.fromisoformat(time_str)
     hour, minute = map(int, time_str.split(":"))
-    return now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    return ref.replace(hour=hour, minute=minute, second=0, microsecond=0)
+
+
+def download_telegram_file(bot_token: str, file_id: str) -> tuple[bytes, str]:
+    """Download a file from Telegram by file_id and return (bytes, extension)."""
+    meta_url = f"https://api.telegram.org/bot{bot_token}/getFile?file_id={urllib.parse.quote(file_id)}"
+    meta = json.loads(_urlopen_with_retry(urllib.request.Request(meta_url)).decode("utf-8"))
+    if not meta.get("ok"):
+        raise RuntimeError(f"Telegram getFile error: {meta}")
+    file_path = meta["result"]["file_path"]
+    ext = os.path.splitext(file_path)[1].lower() or ".jpg"
+    dl_url = f"https://api.telegram.org/file/bot{bot_token}/{file_path}"
+    return _urlopen_with_retry(urllib.request.Request(dl_url)), ext
+
+
+def _normalize_hhmm(raw: str, ampm: str | None = None) -> str | None:
+    """Validate and normalize a clock string into 24-hour HH:MM."""
+    m = re.match(r"^(\d{1,2})[:.](\d{2})$", raw.strip())
+    if not m:
+        return None
+    hour, minute = int(m.group(1)), int(m.group(2))
+    if minute > 59:
+        return None
+    if ampm:
+        tag = ampm.strip().upper()
+        if hour < 1 or hour > 12:
+            return None
+        if tag == "PM" and hour != 12:
+            hour += 12
+        elif tag == "AM" and hour == 12:
+            hour = 0
+    elif hour > 23:
+        return None
+    return f"{hour:02d}:{minute:02d}"
+
+
+def _parse_number_token(token: str) -> float | None:
+    """Parse numeric token like '34,000', '$34.5K', or '1.2M'."""
+    cleaned = token.strip().lstrip("$").replace(",", "").upper()
+    mult = 1.0
+    if cleaned.endswith("K"):
+        mult = 1_000.0
+        cleaned = cleaned[:-1]
+    elif cleaned.endswith("M"):
+        mult = 1_000_000.0
+        cleaned = cleaned[:-1]
+    if not re.match(r"^\d+(\.\d+)?$", cleaned):
+        return None
+    return float(cleaned) * mult
+
+
+def extract_with_gemini(
+    image_bytes: bytes,
+    ext: str,
+    watchlist_keys: list[str],
+    hint_symbol: str | None,
+    api_key: str,
+) -> dict:
+    """Extract coin symbol, cutoff, and HH:MM timestamp using Gemini Vision API."""
+    mime = "image/png" if ext == ".png" else "image/jpeg"
+    wl_str = ", ".join(watchlist_keys) if watchlist_keys else "any Binance Alpha coin"
+    hint_line = f"User caption hint: {hint_symbol}\n" if hint_symbol else ""
+    prompt = (
+        "Read this Binance Alpha trading competition leaderboard screenshot.\n"
+        f"Watched symbols: {wl_str}\n"
+        f"{hint_line}"
+        "Extract as JSON with keys:\n"
+        '- "symbol": coin ticker string or null\n'
+        '- "cutoff": numeric minimum winning cutoff/volume threshold (number, no commas) or null\n'
+        '- "time_hhmm": 24-hour HH:MM time visible on the screenshot (check status bar clock or update timestamp) or null'
+    )
+    payload = {
+        "contents": [
+            {
+                "parts": [
+                    {"text": prompt},
+                    {"inline_data": {"mime_type": mime, "data": base64.b64encode(image_bytes).decode()}},
+                ]
+            }
+        ],
+        "generationConfig": {"responseMimeType": "application/json", "temperature": 0},
+    }
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}"
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        method="POST",
+        headers={"Content-Type": "application/json"},
+    )
+    resp = json.loads(_urlopen_with_retry(req).decode("utf-8"))
+    raw_text = resp["candidates"][0]["content"]["parts"][0]["text"]
+    parsed = json.loads(raw_text)
+    if isinstance(parsed, list) and parsed:
+        parsed = parsed[0]
+    time_hhmm = _normalize_hhmm(str(parsed.get("time_hhmm"))) if parsed.get("time_hhmm") else None
+    cutoff_val = float(parsed["cutoff"]) if parsed.get("cutoff") is not None else None
+    sym = str(parsed["symbol"]).upper() if parsed.get("symbol") else hint_symbol
+    return {"symbol": sym, "cutoff": cutoff_val, "time_hhmm": time_hhmm, "engine": "Gemini Vision"}
+
+
+def extract_with_tesseract(
+    image_bytes: bytes,
+    ext: str,
+    watchlist_keys: list[str],
+    hint_symbol: str | None,
+) -> dict:
+    """Extract coin symbol, cutoff, and HH:MM timestamp using local tesseract OCR."""
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as tf:
+            tf.write(image_bytes)
+            tmp_path = tf.name
+        proc = subprocess.run(
+            ["tesseract", tmp_path, "stdout", "--psm", "6", "tsv"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(f"tesseract failed: {proc.stderr.strip()}")
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            os.remove(tmp_path)
+
+    rows = list(csv.DictReader(io.StringIO(proc.stdout), delimiter="\t"))
+    max_bottom = max(
+        (int(r["top"]) + int(r["height"]) for r in rows if r.get("top", "").isdigit() and r.get("height", "").isdigit()),
+        default=1000,
+    )
+    lines_map: dict[tuple[str, str, str], dict] = {}
+    full_tokens: list[str] = []
+    for r in rows:
+        txt = (r.get("text") or "").strip()
+        if not txt:
+            continue
+        full_tokens.append(txt)
+        key = (r.get("block_num", "0"), r.get("par_num", "0"), r.get("line_num", "0"))
+        entry = lines_map.setdefault(key, {"top": int(r.get("top", 0) or 0), "words": []})
+        entry["words"].append(txt)
+
+    line_items = sorted(
+        ((v["top"], " ".join(v["words"])) for v in lines_map.values()),
+        key=lambda item: item[0],
+    )
+
+    time_hhmm = None
+    status_cutoff_y = max_bottom * 0.22
+    time_re = re.compile(r"\b(\d{1,2}[:.]\d{2})\s*(AM|PM)?\b", re.IGNORECASE)
+    for top_y, line_txt in line_items:
+        m = time_re.search(line_txt)
+        if m and top_y <= status_cutoff_y:
+            time_hhmm = _normalize_hhmm(m.group(1), m.group(2))
+            if time_hhmm:
+                break
+    if not time_hhmm:
+        for _, line_txt in line_items:
+            m = time_re.search(line_txt)
+            if m:
+                time_hhmm = _normalize_hhmm(m.group(1), m.group(2))
+                if time_hhmm:
+                    break
+
+    detected_symbol = hint_symbol
+    if not detected_symbol and watchlist_keys:
+        joined_upper = " ".join(full_tokens).upper()
+        for sym in watchlist_keys:
+            if re.search(rf"\b{re.escape(sym.upper())}\b", joined_upper):
+                detected_symbol = sym.upper()
+                break
+        if not detected_symbol and len(watchlist_keys) == 1:
+            detected_symbol = watchlist_keys[0].upper()
+
+    cue_re = re.compile(r"(min|cut|win|top|threshold|qualify|2,?000|vol|score|usdt|usdc)", re.IGNORECASE)
+    num_re = re.compile(r"\$?\d[\d,]*(?:\.\d+)?[KkMm]?")
+    cue_candidates: list[float] = []
+    all_candidates: list[float] = []
+    for _, line_txt in line_items:
+        has_cue = bool(cue_re.search(line_txt))
+        for raw_num in num_re.findall(line_txt):
+            val = _parse_number_token(raw_num)
+            if val is None or val < 100 or val in (2025.0, 2026.0, 2027.0):
+                continue
+            all_candidates.append(val)
+            if has_cue and val != 2000.0:
+                cue_candidates.append(val)
+
+    cutoff_val = None
+    if cue_candidates:
+        cutoff_val = max(cue_candidates)
+    elif all_candidates:
+        cutoff_val = max(all_candidates)
+
+    return {
+        "symbol": detected_symbol,
+        "cutoff": cutoff_val,
+        "time_hhmm": time_hhmm,
+        "engine": "Tesseract OCR",
+    }
+
+
+def parse_screenshot(
+    image_bytes: bytes,
+    ext: str,
+    watchlist_keys: list[str],
+    hint_symbol: str | None,
+) -> dict:
+    """Extract leaderboard data using Gemini Vision if configured, else Tesseract OCR."""
+    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    if api_key:
+        try:
+            return extract_with_gemini(image_bytes, ext, watchlist_keys, hint_symbol, api_key)
+        except Exception:
+            pass
+    return extract_with_tesseract(image_bytes, ext, watchlist_keys, hint_symbol)
+
+
+def record_checkpoint(
+    state: dict,
+    tokens: list[dict],
+    key: str,
+    cutoff: float,
+    dt: datetime.datetime,
+) -> str:
+    """Store a checkpoint, recalibrate ratio if possible, and return confirmation text."""
+    watchlist = state.setdefault("watchlist", {})
+    if key not in watchlist:
+        watchlist[key] = {"target": key, "tradable_notified": True, "checkpoints": []}
+
+    cps = watchlist[key].setdefault("checkpoints", [])
+    cps.append(
+        {
+            "timestamp_ms": int(dt.timestamp() * 1000),
+            "iso": dt.isoformat(timespec="minutes"),
+            "cutoff": cutoff,
+        }
+    )
+    cps.sort(key=lambda c: c["timestamp_ms"])
+
+    token = find_token(tokens, watchlist[key]["target"])
+    ratio_note = ""
+    if token and token.get("alphaId") and len(cps) >= 2:
+        ratio = compute_calibrated_ratio(token["alphaId"], cps)
+        if ratio is not None:
+            history = state.setdefault("history", [])
+            history.append(
+                {
+                    "symbol": key,
+                    "timestamp_ms": cps[-1]["timestamp_ms"],
+                    "ratio": round(ratio, 6),
+                }
+            )
+            del history[:-100]
+            ratio_note = (
+                f"\nCalibrated ratio: `{ratio:.4f}` cutoff pts per `$1` volume "
+                f"(learned from {len(history)} sample(s) total)."
+            )
+    return f"Logged checkpoint for *{key}*: `{cutoff:,.0f}` at `{dt.strftime('%H:%M')}`.{ratio_note}"
 
 
 def compute_calibrated_ratio(
@@ -274,7 +540,92 @@ def process_commands(
         msg = upd.get("message") or {}
         if str(msg.get("chat", {}).get("id", "")) != str(chat_id):
             continue
+
+        file_id = None
+        if msg.get("photo"):
+            file_id = msg["photo"][-1]["file_id"]
+        elif (msg.get("document") or {}).get("mime_type", "").startswith("image/"):
+            file_id = msg["document"]["file_id"]
+
+        if file_id:
+            caption = (msg.get("caption") or "").strip()
+            hint_sym = caption.split()[0].upper() if caption else None
+            try:
+                img_bytes, ext = download_telegram_file(bot_token, file_id)
+                parsed = parse_screenshot(img_bytes, ext, list(watchlist.keys()), hint_sym)
+            except Exception as exc:
+                replies.append(f"Could not read screenshot: `{exc}`\nUse `/log SYMBOL CUTOFF [HH:MM]` instead.")
+                continue
+
+            state["pending_screenshot"] = {
+                "symbol": parsed.get("symbol"),
+                "cutoff": parsed.get("cutoff"),
+                "time_hhmm": parsed.get("time_hhmm"),
+                "msg_date": msg.get("date"),
+            }
+            sym_disp = parsed["symbol"] or "Not detected"
+            cut_disp = f"{parsed['cutoff']:,.0f}" if parsed.get("cutoff") is not None else "Not detected"
+            time_disp = parsed.get("time_hhmm") or "Not detected"
+            fix_sym = parsed["symbol"] or "SYMBOL"
+            fix_cut = f"{int(parsed['cutoff'])}" if parsed.get("cutoff") is not None else "CUTOFF"
+            fix_time = parsed.get("time_hhmm") or "HH:MM"
+            replies.append(
+                f"📸 *Screenshot Read ({parsed.get('engine', 'OCR')}):*\n"
+                f"• Coin: *{sym_disp}*\n"
+                f"• Cutoff: `{cut_disp}`\n"
+                f"• Time: `{time_disp}`\n\n"
+                f"Reply `/confirm` (or `yes`) to save & calibrate, `/cancel` to discard, "
+                f"or `/log {fix_sym} {fix_cut} {fix_time}` to adjust."
+            )
+            continue
+
         text = (msg.get("text") or "").strip()
+        if not text:
+            continue
+
+        lower_text = text.lower()
+        if lower_text in ("confirm", "yes", "ok") or lower_text.startswith("/confirm"):
+            pending = state.get("pending_screenshot")
+            if not pending:
+                replies.append("No pending screenshot to confirm. Send a screenshot or use `/log SYMBOL CUTOFF [HH:MM]`.")
+                continue
+
+            parts = text.split()
+            key = pending.get("symbol")
+            cutoff = pending.get("cutoff")
+            time_hhmm = pending.get("time_hhmm")
+
+            if len(parts) == 2 and parts[1].replace(",", "").replace(".", "", 1).isdigit():
+                cutoff = float(parts[1].replace(",", ""))
+            elif len(parts) == 3:
+                cutoff = float(parts[1].replace(",", ""))
+                time_hhmm = parts[2]
+            elif len(parts) >= 4:
+                key = parts[1].upper()
+                cutoff = float(parts[2].replace(",", ""))
+                time_hhmm = parts[3]
+
+            if not key or cutoff is None:
+                replies.append("Missing coin or cutoff. Please use `/log SYMBOL CUTOFF [HH:MM]`.")
+                continue
+
+            base_dt = (
+                datetime.datetime.fromtimestamp(int(pending["msg_date"]), tz=tz)
+                if pending.get("msg_date")
+                else None
+            )
+            dt = parse_checkpoint_time(time_hhmm, tz, base_dt=base_dt)
+            state.pop("pending_screenshot", None)
+            replies.append(record_checkpoint(state, tokens, key, float(cutoff), dt))
+            continue
+
+        if lower_text == "/cancel":
+            if state.pop("pending_screenshot", None) is not None:
+                replies.append("Cancelled pending screenshot.")
+            else:
+                replies.append("Nothing pending to cancel.")
+            continue
+
         if not text.startswith("/"):
             continue
 
@@ -309,41 +660,8 @@ def process_commands(
             except ValueError:
                 replies.append("Usage: `/log SYMBOL CUTOFF [HH:MM]` (e.g. `/log XDP 34000 17:00`)")
                 continue
-
-            if key not in watchlist:
-                watchlist[key] = {"target": key, "tradable_notified": True, "checkpoints": []}
-
-            cps = watchlist[key].setdefault("checkpoints", [])
-            cps.append(
-                {
-                    "timestamp_ms": int(dt.timestamp() * 1000),
-                    "iso": dt.isoformat(timespec="minutes"),
-                    "cutoff": cutoff,
-                }
-            )
-            cps.sort(key=lambda c: c["timestamp_ms"])
-
-            token = find_token(tokens, watchlist[key]["target"])
-            ratio_note = ""
-            if token and token.get("alphaId") and len(cps) >= 2:
-                ratio = compute_calibrated_ratio(token["alphaId"], cps)
-                if ratio is not None:
-                    history = state.setdefault("history", [])
-                    history.append(
-                        {
-                            "symbol": key,
-                            "timestamp_ms": cps[-1]["timestamp_ms"],
-                            "ratio": round(ratio, 6),
-                        }
-                    )
-                    del history[:-100]
-                    ratio_note = (
-                        f"\nCalibrated ratio: `{ratio:.4f}` cutoff pts per `$1` volume "
-                        f"(learned from {len(history)} sample(s) total)."
-                    )
-            replies.append(
-                f"Logged checkpoint for *{key}*: `{cutoff:,.0f}` at `{dt.strftime('%H:%M')}`.{ratio_note}"
-            )
+            state.pop("pending_screenshot", None)
+            replies.append(record_checkpoint(state, tokens, key, cutoff, dt))
 
         elif cmd in ("/list", "/status"):
             if not watchlist:
@@ -362,7 +680,9 @@ def process_commands(
                 "`/watch SYMBOL_OR_0X` — Watch coin & alert when tradable\n"
                 "`/unwatch SYMBOL` — Stop watching coin\n"
                 "`/log SYMBOL CUTOFF [HH:MM]` — Log leaderboard cutoff\n"
-                "`/list` — Show active watchlist"
+                "`/confirm` — Confirm detected screenshot values\n"
+                "`/list` — Show active watchlist\n"
+                "Or send a leaderboard screenshot photo directly!"
             )
 
     return replies
