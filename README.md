@@ -1,6 +1,6 @@
 # Binance Alpha Volume & Cutoff Telegram Bot
 
-Hosted on **GitHub** and executed automatically in the cloud by **GitHub Actions** (every 15 minutes, no server or open PC required), using only Python's standard library.
+Hosted on **GitHub** and executed automatically in the cloud by **GitHub Actions** (every 1 hour, no server or open PC required), using only Python's standard library.
 
 ## Telegram Commands (Send directly to `@zero0alphabot`)
 
