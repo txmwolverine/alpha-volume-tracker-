@@ -1,0 +1,4 @@
+.env
+macos_ocr
+__pycache__/
+*.pyc
