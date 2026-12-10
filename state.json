@@ -1,32 +1,45 @@
 {
-  "last_update_id": 619347234,
+  "last_update_id": 619347249,
   "history": [],
   "watchlist": {
     "XDP": {
       "target": "0x07b3d902783c3c12b077508c3b5c00113d1291d0",
       "tradable_notified": true,
-      "checkpoints": []
+      "checkpoints": [],
+      "quote_asset": "USDC"
     },
     "CT": {
       "target": "0x0a092e544da31150b439a1aaa1a3a2214a867f46",
       "tradable_notified": true,
-      "checkpoints": []
+      "checkpoints": [
+        {
+          "timestamp_ms": 1796869620000,
+          "iso": "2026-12-10T08:27+06:00",
+          "cutoff": 32007.27
+        }
+      ],
+      "quote_asset": "USDT"
     },
     "STABLE": {
       "target": "0x011ebe7d75e2c9d1e0bd0be0bef5c36f0a90075f",
       "tradable_notified": true,
-      "checkpoints": []
+      "checkpoints": [],
+      "quote_asset": "USDT"
     },
     "BILL": {
       "target": "0xdf24f8c21cb404b3031a450d8e049d6e39fc1fa5",
       "tradable_notified": true,
-      "checkpoints": []
+      "checkpoints": [],
+      "quote_asset": "USDT"
     }
   },
-  "pending_screenshot": {
-    "symbol": "CT",
-    "cutoff": 421206239.0,
-    "time_hhmm": "12:49",
-    "msg_date": 1796842179
-  }
+  "alert_interval_min": 60,
+  "pending_log": {
+    "cutoff": 30000.0,
+    "time_hhmm": "17:00",
+    "msg_date": 1796844693
+  },
+  "last_report_ts": 1796925870.855598,
+  "active_symbol": "STABLE",
+  "last_logged_symbol": "STABLE"
 }
