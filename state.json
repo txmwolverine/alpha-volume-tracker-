@@ -1,5 +1,5 @@
 {
-  "last_update_id": 619347249,
+  "last_update_id": 619347250,
   "history": [],
   "watchlist": {
     "XDP": {
@@ -41,5 +41,11 @@
   },
   "last_report_ts": 1796925870.855598,
   "active_symbol": "STABLE",
-  "last_logged_symbol": "STABLE"
+  "last_logged_symbol": "STABLE",
+  "pending_screenshot": {
+    "symbol": "CT",
+    "cutoff": 255870.43,
+    "time_hhmm": "12:37",
+    "msg_date": 1796927843
+  }
 }
