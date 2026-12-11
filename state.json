@@ -1,6 +1,14 @@
 {
-  "last_update_id": 619347250,
-  "history": [],
+  "last_update_id": 619347251,
+  "history": [
+    {
+      "symbol": "CT",
+      "timestamp_ms": 1796971020000,
+      "delta_cutoff": 223863.16,
+      "delta_usd": 98367577.09,
+      "ratio": 0.002276
+    }
+  ],
   "watchlist": {
     "XDP": {
       "target": "0x07b3d902783c3c12b077508c3b5c00113d1291d0",
@@ -16,6 +24,13 @@
           "timestamp_ms": 1796869620000,
           "iso": "2026-12-10T08:27+06:00",
           "cutoff": 32007.27
+        },
+        {
+          "timestamp_ms": 1796971020000,
+          "iso": "2026-12-11T12:37+06:00",
+          "cutoff": 255870.43,
+          "price": "0.135743491903311743880730991649389698",
+          "token_list_vol24h": "650557.1700065768062703619"
         }
       ],
       "quote_asset": "USDT"
@@ -40,12 +55,6 @@
     "msg_date": 1796844693
   },
   "last_report_ts": 1796925870.855598,
-  "active_symbol": "STABLE",
-  "last_logged_symbol": "STABLE",
-  "pending_screenshot": {
-    "symbol": "CT",
-    "cutoff": 255870.43,
-    "time_hhmm": "12:37",
-    "msg_date": 1796927843
-  }
+  "active_symbol": "CT",
+  "last_logged_symbol": "CT"
 }
